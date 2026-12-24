@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pac AI - Pacific Global</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #ffffff;
+      --text: #1d2421;
+      --muted: #5f6b66;
+      --line: #d9dfdc;
+      --reply: #f0f3f1;
+      --green: #0b5d4e;
+      --link: #0b5d4e;
+      --error: #a3291f;
+    }
+
+    body.dark {
+      color-scheme: dark;
+      --page: #171b1a;
+      --text: #e6ebe8;
+      --muted: #9ba8a2;
+      --line: #343c39;
+      --reply: #242a28;
+      --green: #14705f;
+      --link: #7cc9b6;
+      --error: #f09a90;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      background: var(--page);
+      color: var(--text);
+      font: 16px/1.55 "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    button,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: .5;
+      cursor: default;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--link);
+      outline-offset: 2px;
+    }
+
+    .column {
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      padding-left: 20px;
+      padding-right: 20px;
+    }
+
+    /* Header */
+
+    header {
+      border-bottom: 1px solid var(--line);
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 64px;
+    }
+
+    .name {
+      font-size: 18px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+
+    .company {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.3;
+    }
+
+    .actions {
+      display: flex;
+      gap: 4px;
+      margin-right: -10px;
+    }
+
+    .actions button {
+      min-height: 40px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 4px;
+      background: none;
+      font-size: 14px;
+      white-space: nowrap;
+    }
+
+    .actions button:hover:not(:disabled) {
+      background: var(--reply);
+    }
+
+    /* Chat */
+
+    main {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    .chat {
+      padding-top: 28px;
+      padding-bottom: 28px;
+    }
+
+    .message {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      margin-bottom: 18px;
+    }
+
+    .message.user {
+      align-items: flex-end;
+    }
+
+    .bubble {
+      max-width: 85%;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--reply);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .user .bubble {
+      background: var(--green);
+      color: #ffffff;
+    }
+
+    .waiting .bubble {
+      color: var(--muted);
+    }
+
+    .failed .bubble {
+      color: var(--error);
+    }
+
+    .meta {
+      display: flex;
+      gap: 12px;
+      margin-top: 4px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .meta button {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--link);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    /* Starting questions */
+
+    .questions p {
+      margin: 24px 0 4px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .questions button {
+      display: block;
+      width: 100%;
+      padding: 12px 0;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: none;
+      color: var(--link);
+      text-align: left;
+    }
+
+    .questions button:hover:not(:disabled) {
+      text-decoration: underline;
+    }
+
+    /* Message box */
+
+    footer {
+      border-top: 1px solid var(--line);
+    }
+
+    form {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      padding-top: 14px;
+    }
+
+    textarea {
+      flex: 1;
+      min-width: 0;
+      height: 46px;
+      max-height: 140px;
+      padding: 10px 12px;
+      border: 1px solid var(--muted);
+      border-radius: 6px;
+      background: var(--page);
+      line-height: 24px;
+      resize: none;
+      overflow-y: hidden;
+    }
+
+    textarea::placeholder {
+      color: var(--muted);
+      opacity: 1;
+    }
+
+    .send {
+      height: 46px;
+      padding: 0 20px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--green);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .note {
+      margin: 8px 0 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .note.offline {
+      color: var(--error);
+    }
+
+    @media (max-width: 480px) {
+      .column {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+
+      .actions {
+        gap: 0;
+      }
+
+      .actions button {
+        padding: 0 8px;
+      }
+
+      .bubble {
+        max-width: 92%;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <div class="column header-row">
+      <div>
+        <div class="name">Pac AI</div>
+        <div class="company">Pacific Global</div>
+      </div>
+      <div class="actions">
+        <button type="button" id="themeButton">Dark</button>
+        <button type="button" id="saveButton" disabled>Save chat</button>
+        <button type="button" id="newButton">New chat</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="scrollArea">
+    <div class="column chat">
+      <div class="message">
+        <div class="bubble">Hello! I can help you with studying in Canada. Are you planning a Bachelor's or a Master's?
+
+        </div>
+      </div>
+
+      <div class="questions" id="questions">
+        <p>Common questions</p>
+        <button type="button">I want to do a Bachelor's in Canada after HSC</button>
+        <button type="button">I want to do a Master's in Canada</button>
+        <button type="button">How much does it cost, and are there scholarships?</button>
+        <button type="button">Can I apply for a Master's with MOI instead of IELTS?</button>
+      </div>
+
+      <div id="messages" role="log" aria-label="Chat messages" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="column">
+      <form id="chatForm">
+        <textarea id="messageInput" rows="1" maxlength="4000" placeholder="Write your message"
+          aria-label="Your message"></textarea>
+        <button class="send" id="sendButton" type="submit" disabled>Send</button>
+      </form>
+      <p class="note" id="note"></p>
+    </div>
+  </footer>
+
+  <script>
+    'use strict';
+
+    const $ = id => document.getElementById(id);
+    const input = $('messageInput');
+    const sendButton = $('sendButton');
+    const saveButton = $('saveButton');
+    const messages = $('messages');
+    const questions = $('questions');
+    const scrollArea = $('scrollArea');
+    const note = $('note');
+
+    const NOTE = "Test version. Please don't enter real student details.";
+    const OFFLINE = "Can't connect to the server. Check that it is running.";
+
+    let sessionId = crypto.randomUUID();
+    let pending = false;
+    let controller = null;
+    let transcript = [];
+
+    function setOnline(online) {
+      note.textContent = online ? NOTE : OFFLINE;
+      note.classList.toggle('offline', !online);
+    }
+
+    async function checkServer() {
+      try {
+        const response = await fetch('/', { cache: 'no-store' });
+        setOnline(response.ok);
+      } catch (_) {
+        setOnline(false);
+      }
+    }
+
+    function scrollToEnd() {
+      requestAnimationFrame(() => {
+        scrollArea.scrollTop = scrollArea.scrollHeight;
+      });
+    }
+
+    // Shows **bold** text and bullets without inserting any HTML.
+    function showText(element, text) {
+      element.replaceChildren();
+      const tidy = text.replace(/^[ \t]*[*-][ \t]+/gm, '• ');
+
+      tidy.split(/\*\*(.+?)\*\*/g).forEach((part, index) => {
+        if (index % 2) {
+          const strong = document.createElement('strong');
+          strong.textContent = part;
+          element.append(strong);
+        } else {
+          element.append(part);
+        }
+      });
+    }
+
+    function addMessage(role) {
+      const row = document.createElement('div');
+      row.className = 'message ' + role;
+
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+
+      row.append(bubble, meta);
+      messages.append(row);
+      return { row, bubble, meta };
+    }
+
+    function addTime(meta) {
+      const time = document.createElement('span');
+      time.textContent = new Date().toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit'
+      });
+      meta.append(time);
+    }
+
+    function addAction(meta, label, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => action(button));
+      meta.append(button);
+    }
+
+    async function copyText(text, button) {
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = 'Copied';
+      } catch (_) {
+        button.textContent = 'Could not copy';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 1800);
+    }
+
+    function record(name, text) {
+      transcript.push({ name, text });
+      saveButton.disabled = false;
+    }
+
+    function resizeInput() {
+      input.style.height = 'auto';
+      const height = input.scrollHeight + 2;
+      input.style.height = Math.min(height, 140) + 'px';
+      input.style.overflowY = height > 140 ? 'auto' : 'hidden';
+      sendButton.disabled = pending || !input.value.trim();
+    }
+
+    function setPending(value) {
+      pending = value;
+      sendButton.disabled = value || !input.value.trim();
+    }
+
+    function sendMessage(raw) {
+      const text = raw.trim();
+      if (!text || pending) return;
+
+      questions.hidden = true;
+
+      const mine = addMessage('user');
+      mine.bubble.textContent = text;
+      addTime(mine.meta);
+      record('You', text);
+
+      input.value = '';
+      resizeInput();
+      getReply(text, addMessage('bot'));
+    }
+
+    async function getReply(text, item) {
+      if (pending) return;
+
+      const callSession = sessionId;
+      const request = new AbortController();
+      controller = request;
+
+      item.row.className = 'message bot waiting';
+      item.bubble.textContent = 'Typing...';
+      item.meta.replaceChildren();
+      setPending(true);
+      scrollToEnd();
+
+      try {
+        const response = await fetch('/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: callSession, message: text }),
+          signal: request.signal
+        });
+
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+
+        const data = await response.json();
+        if (callSession !== sessionId) return;
+
+        const answer = typeof data.reply === 'string' ? data.reply.trim() : '';
+        if (!answer) throw new Error('Empty reply');
+
+        item.row.className = 'message bot';
+        showText(item.bubble, answer);
+        addTime(item.meta);
+        addAction(item.meta, 'Copy', button => copyText(answer, button));
+        record('Pac AI', answer);
+        setOnline(true);
+      } catch (error) {
+        if (error.name === 'AbortError' || callSession !== sessionId) return;
+
+        item.row.className = 'message bot failed';
+        item.bubble.textContent = "Sorry, I couldn't get a reply.";
+        addAction(item.meta, 'Try again', () => getReply(text, item));
+        checkServer();
+      } finally {
+        if (callSession === sessionId) {
+          controller = null;
+          setPending(false);
+          scrollToEnd();
+        }
+      }
+    }
+
+    function newChat() {
+      if (controller) controller.abort();
+      controller = null;
+      sessionId = crypto.randomUUID();
+      transcript = [];
+      messages.replaceChildren();
+      questions.hidden = false;
+      saveButton.disabled = true;
+      input.value = '';
+      setPending(false);
+      resizeInput();
+      scrollArea.scrollTop = 0;
+      input.focus();
+    }
+
+    function saveChat() {
+      const text = 'Pac AI - Pacific Global\n\n' + transcript
+        .map(entry => entry.name + ':\n' + entry.text)
+        .join('\n\n');
+
+      const url = URL.createObjectURL(
+        new Blob([text], { type: 'text/plain;charset=utf-8' })
+      );
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'Pac_AI_Chat_' + new Date().toISOString().slice(0, 10) + '.txt';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    $('chatForm').addEventListener('submit', event => {
+      event.preventDefault();
+      sendMessage(input.value);
+    });
+
+    input.addEventListener('input', resizeInput);
+
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        sendMessage(input.value);
+      }
+    });
+
+    questions.querySelectorAll('button').forEach(button => {
+      button.addEventListener('click', () => sendMessage(button.textContent));
+    });
+
+    $('newButton').addEventListener('click', newChat);
+    saveButton.addEventListener('click', saveChat);
+
+    $('themeButton').addEventListener('click', event => {
+      const dark = document.body.classList.toggle('dark');
+      event.currentTarget.textContent = dark ? 'Light' : 'Dark';
+    });
+
+    setOnline(true);
+    resizeInput();
+    checkServer();
+  </script>
+</body>
+
+</html>
