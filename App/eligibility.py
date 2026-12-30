@@ -8,6 +8,7 @@ not universal Canadian university admission requirements.
 """
 
 import re
+from datetime import date
 from functools import lru_cache
 
 from App.database import load_data
@@ -217,6 +218,8 @@ def check_masters_graduation(
     degree_type=None,
     job_experience=None,
     age=None,
+    graduation_month=None,
+    today=None,
 ):
 
     if graduation_year is None:
@@ -266,8 +269,23 @@ def check_masters_graduation(
                 ),
             }
 
-    # Earlier Bachelor's graduation
-    if year < 2026:
+    # Study gap: more than six months since graduation.
+    # Without the month, a recent year may or may not be over six months.
+    today = today or date.today()
+    month_now = today.year * 12 + today.month
+    month = int(graduation_month or 0)
+
+    if month:
+        over_six_months = month_now - (year * 12 + month) > 6
+        unsure = False
+    else:
+        over_six_months = month_now - (year * 12 + 12) > 6
+        unsure = (
+            not over_six_months
+            and month_now - (year * 12 + 1) > 6
+        )
+
+    if over_six_months or unsure:
 
         if job_experience is None:
             return {
@@ -276,6 +294,15 @@ def check_masters_graduation(
                     "Since completing your Bachelor's degree, "
                     "have you been working or involved in "
                     "any other activities?"
+                ),
+            }
+
+        if job_experience is False and unsure:
+            return {
+                "status": "ask_month",
+                "message": (
+                    "In which month did you finish your "
+                    "Bachelor's degree?"
                 ),
             }
 

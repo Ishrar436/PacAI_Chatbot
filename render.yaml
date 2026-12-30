@@ -1,0 +1,38 @@
+# Tells Render how to run Pac AI. The steps are in GO_LIVE.md.
+services:
+  - type: web
+    name: pac-ai
+    runtime: python
+    plan: 0.5c-512mb
+    region: singapore
+    buildCommand: pip install -r requirements.txt && python -m Tests
+    # One worker only: chats in progress are kept in its memory
+    startCommand: python -m uvicorn App.main:app --host 0.0.0.0 --port $PORT --workers 1 --no-proxy-headers
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    disk:
+      name: students
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.7
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PAC_AI_LIVE
+        value: "yes"
+      - key: PAC_AI_DB
+        value: /var/data/students.db
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      - key: MAX_MESSAGES_PER_DAY
+        value: "2000"
+      - key: GEMINI_MODEL
+        sync: false
+      # Render asks you for these. Never write them in a file.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: COUNSELLOR_PASSWORD
+        sync: false
+      - key: ALLOWED_SITES
+        sync: false

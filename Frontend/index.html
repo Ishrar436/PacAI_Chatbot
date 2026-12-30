@@ -304,9 +304,13 @@
   <main id="scrollArea">
     <div class="column chat">
       <div class="message">
-        <div class="bubble">Hello! I can help you with studying in Canada. Are you planning a Bachelor's or a Master's?
+        <div class="bubble">Hello! I can help you with studying abroad. Are you planning a Bachelor's or a Master's?<br><br>You can write in English, Bangla or Banglish.</div>
+      </div>
 
-        </div>
+      <div class="questions" id="earlier" hidden>
+        <p id="earlierText"></p>
+        <button type="button" id="continueButton">Continue my last chat</button>
+        <button type="button" id="forgetButton">This is not me, start a new chat</button>
       </div>
 
       <div class="questions" id="questions">
@@ -344,8 +348,15 @@
     const scrollArea = $('scrollArea');
     const note = $('note');
 
-    const NOTE = "Test version. Please don't enter real student details.";
-    const OFFLINE = "Can't connect to the server. Check that it is running.";
+    const NOTE = "What you share is saved for our counsellors. On a shared computer, press New chat when you finish.";
+    const TEST_NOTE = " Test version: please don't enter real student details.";
+    const OFFLINE = "Can't connect right now. Please check your internet and try again.";
+    let live = false;
+
+    // This browser remembers the last chat for 30 days, so a student can
+    // continue it. Only a random id is kept here, not the chat.
+    const REMEMBER_DAYS = 30;
+    let earlierChat = null;
 
     let sessionId = crypto.randomUUID();
     let pending = false;
@@ -353,13 +364,14 @@
     let transcript = [];
 
     function setOnline(online) {
-      note.textContent = online ? NOTE : OFFLINE;
+      note.textContent = online ? NOTE + (live ? '' : TEST_NOTE) : OFFLINE;
       note.classList.toggle('offline', !online);
     }
 
     async function checkServer() {
       try {
-        const response = await fetch('/', { cache: 'no-store' });
+        const response = await fetch('/health', { cache: 'no-store' });
+        if (response.ok) live = (await response.json()).live === true;
         setOnline(response.ok);
       } catch (_) {
         setOnline(false);
@@ -403,13 +415,108 @@
       return { row, bubble, meta };
     }
 
-    function addTime(meta) {
+    function addTime(meta, value) {
+      const day = value ? new Date(value) : new Date();
+      const options = { hour: 'numeric', minute: '2-digit' };
+
+      if (day.toDateString() !== new Date().toDateString()) {
+        options.day = 'numeric';
+        options.month = 'short';
+      }
+
       const time = document.createElement('span');
-      time.textContent = new Date().toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit'
-      });
+      time.textContent = day.toLocaleString([], options);
       meta.append(time);
+    }
+
+    // Storage can be blocked by the browser. The chat still works then.
+    function rememberChat() {
+      try {
+        localStorage.setItem('pac-ai-chat', JSON.stringify({ id: sessionId, at: Date.now() }));
+        sessionStorage.setItem('pac-ai-tab', sessionId);
+      } catch (_) {}
+    }
+
+    function forgetChat() {
+      try {
+        localStorage.removeItem('pac-ai-chat');
+        sessionStorage.removeItem('pac-ai-tab');
+      } catch (_) {}
+    }
+
+    function rememberedChat() {
+      try {
+        const saved = JSON.parse(localStorage.getItem('pac-ai-chat'));
+        if (!saved || Date.now() - saved.at > REMEMBER_DAYS * 86400000) return null;
+        return { id: saved.id, sameTab: sessionStorage.getItem('pac-ai-tab') === saved.id };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function showBotMessage(text, time) {
+      const item = addMessage('bot');
+      showText(item.bubble, text);
+      addTime(item.meta, time);
+      addAction(item.meta, 'Copy', button => copyText(text, button));
+      record('Pac AI', text);
+    }
+
+    function continueChat(welcome) {
+      sessionId = earlierChat.id;
+      earlierChat.messages.forEach(message => {
+        if (message.role === 'user') {
+          const mine = addMessage('user');
+          mine.bubble.textContent = message.text;
+          addTime(mine.meta, message.time);
+          record('You', message.text);
+        } else {
+          showBotMessage(message.text, message.time);
+        }
+      });
+      if (welcome) showBotMessage(earlierChat.welcome);
+
+      earlierChat = null;
+      $('earlier').hidden = true;
+      questions.hidden = true;
+      rememberChat();
+      scrollToEnd();
+    }
+
+    async function findEarlierChat() {
+      const remembered = rememberedChat();
+      if (!remembered) return;
+
+      try {
+        const response = await fetch('/chat/saved', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: remembered.id })
+        });
+        if (!response.ok) return;
+        const chat = await response.json();
+
+        // The student already started writing
+        if (transcript.length || pending) return;
+
+        if (chat.status === 'none') {
+          forgetChat();
+        } else if (chat.status === 'private') {
+          sessionId = remembered.id;  // stays a chat that is not saved
+        } else {
+          earlierChat = { ...chat, id: remembered.id };
+          if (remembered.sameTab) {
+            continueChat(false);
+          } else {
+            $('earlierText').textContent = chat.name
+              ? 'Welcome back. Are you ' + chat.name + '?'
+              : 'Welcome back.';
+            $('earlier').hidden = false;
+          }
+        }
+      } catch (_) {
+        // No connection: the note under the message box already says so
+      }
     }
 
     function addAction(meta, label, action) {
@@ -453,6 +560,8 @@
       if (!text || pending) return;
 
       questions.hidden = true;
+      $('earlier').hidden = true;
+      earlierChat = null;
 
       const mine = addMessage('user');
       mine.bubble.textContent = text;
@@ -485,10 +594,14 @@
           signal: request.signal
         });
 
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         if (callSession !== sessionId) return;
+
+        if (!response.ok) {
+          const problem = new Error('HTTP ' + response.status);
+          if (response.status === 429) problem.forStudent = data.detail;
+          throw problem;
+        }
 
         const answer = typeof data.reply === 'string' ? data.reply.trim() : '';
         if (!answer) throw new Error('Empty reply');
@@ -498,12 +611,13 @@
         addTime(item.meta);
         addAction(item.meta, 'Copy', button => copyText(answer, button));
         record('Pac AI', answer);
+        rememberChat();
         setOnline(true);
       } catch (error) {
         if (error.name === 'AbortError' || callSession !== sessionId) return;
 
         item.row.className = 'message bot failed';
-        item.bubble.textContent = "Sorry, I couldn't get a reply.";
+        item.bubble.textContent = error.forStudent || "Sorry, I couldn't get a reply.";
         addAction(item.meta, 'Try again', () => getReply(text, item));
         checkServer();
       } finally {
@@ -518,6 +632,9 @@
     function newChat() {
       if (controller) controller.abort();
       controller = null;
+      forgetChat();
+      earlierChat = null;
+      $('earlier').hidden = true;
       sessionId = crypto.randomUUID();
       transcript = [];
       messages.replaceChildren();
@@ -562,11 +679,18 @@
       }
     });
 
+    findEarlierChat();
+
     questions.querySelectorAll('button').forEach(button => {
       button.addEventListener('click', () => sendMessage(button.textContent));
     });
 
     $('newButton').addEventListener('click', newChat);
+    $('forgetButton').addEventListener('click', newChat);
+    $('continueButton').addEventListener('click', () => {
+      continueChat(true);
+      input.focus();
+    });
     saveButton.addEventListener('click', saveChat);
 
     $('themeButton').addEventListener('click', event => {

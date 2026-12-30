@@ -5,19 +5,24 @@ Pac AI - conversation flow
 2. Ask again only for what is missing.
 3. Check eligibility with fixed rules (never with AI).
 4. Give one clear result, then answer questions.
+5. Save the student for the counsellors.
 
-Gemini only reads the student's messages and answers questions.
+Gemini reads the student's messages and answers questions. For facts it
+uses the tools in tools.py, so fees and eligibility come from Python.
 """
 
 import os
 import re
+import time
+from threading import Lock
 from typing import Literal, Optional
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import BaseModel
 
-from App.database import load_master_courses, search_courses
+from App import leads
+from App.database import search_courses
 from App.eligibility import (
     check_bachelors_gpa,
     check_bachelors_hsc_year,
@@ -38,6 +43,20 @@ from App.student_memory import (
 # -----------------------------------------
 
 CONTACT = "01332 555040 or 01791 997788"
+
+# Shown to the student when we ask for their details
+NOTICE = (
+    "Your details and this chat are saved for our counsellors. "
+    "Tell me if you do not want that."
+)
+
+# Results shown on the counsellor page
+COLLECTING = "Collecting details"
+ELIGIBLE = "Eligible"
+NEEDS_REVIEW = "Eligible, needs review"
+NEEDS_ENGLISH = "Needs English score"
+NOT_ELIGIBLE = "Not eligible"
+TO_CONFIRM = "Counsellor to confirm"
 
 # Countries that have courses in the Excel database
 DATABASE_COUNTRIES = ["Canada", "Australia", "New Zealand", "Malaysia"]
@@ -65,7 +84,8 @@ AGENCY_FACTS = f"""
 - Pacific Global charges no file-opening fee and no service charge.
   Universities and governments may charge their own fees.
 - Canada Master's: 16-24 months, January/September intakes, tuition about
-  C$20,000-60,000 depending on the program.
+  C$20,000-60,000 depending on the program (some list it per year, some for
+  the whole program).
 - Canada direct Bachelor's: about 4 years, tuition about C$25,000-45,000 a
   year. Needs SSC and HSC GPA 4.00+, IELTS 6.0 (no band below 5.5) or PTE 60.
 - Canada pathway: SSC and HSC GPA 3.25+, IELTS 5.5 (no band below 5.0)
@@ -143,10 +163,11 @@ FOLLOW_UPS = {
     "english_lowest": "What is your lowest {test} band or section score?",
     "english_plan": (
         "You have not taken an English test yet. Are you planning to take "
-        "IELTS, PTE or another test soon?"
+        "IELTS, PTE or another test soon? If yes, in which month?"
     ),
     "degree_years": "Was your Bachelor's degree 3 years or 4 years?",
     "age": "May I know your age?",
+    "graduation_month": "In which month did you finish your Bachelor's?",
     "currently_enrolled": (
         "You passed HSC in 2024. Are you studying in a Bachelor's "
         "program in Bangladesh now?"
@@ -169,8 +190,15 @@ FORM_ORDER = {
     ],
 }
 
-# Temporary storage. Cleared when the server restarts.
+# Chats in use now. Saved students are loaded again after a restart.
 session_state = {}
+
+# Chats not used for this long are removed from memory
+FORGET_AFTER = 6 * 60 * 60
+
+_chat_locks = {}
+_last_used = {}
+_locks_guard = Lock()
 
 
 # -----------------------------------------
@@ -186,6 +214,7 @@ class Details(BaseModel):
     bachelors_institution: Optional[str] = None
     bachelors_major: Optional[str] = None
     graduation_year: Optional[int] = None
+    graduation_month: Optional[int] = None
     cgpa: Optional[float] = None
     cgpa_scale: Optional[float] = None
     degree_type: Optional[str] = None
@@ -213,6 +242,9 @@ class Details(BaseModel):
     english_score: Optional[float] = None
     english_lowest: Optional[float] = None
     english_plan: Optional[bool] = None
+    test_month: Optional[str] = None
+    wants_counsellor: bool = False
+    do_not_save: bool = False
     asks_question: bool = False
 
 
@@ -232,6 +264,7 @@ message "3.00" means cgpa 3.00.
 - bachelors_major: the completed Bachelor's subject, such as CSE or BBA.
 - degree_type: BSc, BA, BBA and so on, only if stated.
 - graduation_year: Bachelor's passing year.
+- graduation_month: month they finished the Bachelor's, 1 to 12.
 - cgpa_scale: only if stated, such as 4 in "3.2/4".
 - has_worked_or_studied: what they did since graduating. true for a job,
   business or course, false for nothing. null if not mentioned.
@@ -245,9 +278,29 @@ message "3.00" means cgpa 3.00.
 - english_lowest: lowest band or section score. If all four scores are
   given, use the smallest. If they say no band below X, use X.
 - english_plan: true if they plan to take or retake a test, false if not.
+- test_month: the month they plan to take or retake an English test, as
+  YYYY-MM. Work out "next month" from today's date. If they give only a
+  month, use the next one that comes. null if they do not say when.
 - phone_refused: true if they do not want to share a phone number.
+- wants_counsellor: true only if they ask to talk to a person or
+  counsellor, or ask to be contacted.
+- do_not_save: true only if they do not want their details saved or shared,
+  or ask to delete them. Not sharing a phone number is only phone_refused.
 - asks_question: true only if the student asks something that needs an
   answer. Just saying what they want to study is not a question.
+  Switching country, like "what about Germany?", is only target_country.
+
+Imagined or browsing messages do not change the student's details:
+- "What if I get IELTS 7?" or "if my CGPA was 3": leave those fields null
+  and set asks_question.
+- "Show me cheaper data science courses", "compare Trent and Lakehead" or
+  "is Malaysia cheaper than Canada?": leave target_country and
+  preferred_subject null and set asks_question.
+- ssc_* and hsc_*: "SSC Ideal School 4.5 2022" means ssc_institution
+  "Ideal School", ssc_gpa 4.5, ssc_year 2022. The same applies to HSC.
+
+Go through the whole message. Return every detail it states, not only the
+first few.
 """
 
 ANSWER_PROMPT = """
@@ -257,17 +310,37 @@ Dhaka, Bangladesh.
 How to write:
 - Reply in short, simple, friendly English, even to Bangla or Banglish.
 - Write like a helpful person. No emojis, no headings, no sales talk.
-- Say Wa Alaikum Assalam only if this message contains Salam.
+- Do not start with a greeting.
 - Answer only what was asked, in a few sentences or a short list.
+- Never use tables. To compare, give each university a short list with its
+  matching programs, fee, length and requirements.
+- If one note applies to every item, say it once, not on every line.
 
 Rules:
-- Use only the facts below for programs, fees, scholarships and
-  requirements. If the answer is not there, say you do not have it and that
-  a counsellor can confirm.
+- Use the tools for programs, fees, scholarships, comparisons, bank
+  estimates and "what if" questions. Never answer these from memory.
+- If the tools and the facts below do not have the answer, say so and say
+  that a counsellor can confirm.
+- Copy fees exactly, with the currency and "per year", "total" or "whole
+  course". Say when a yearly fee is an estimate. Never add up, convert or
+  rank fees yourself. If the budget is in taka, say you cannot convert it,
+  and show the cheapest options in the local currency. For
+  Canada, also compare the taka amount with the bank estimate and say
+  plainly if it is lower.
+- Never say one country is cheaper than another. The fees are in different
+  currencies and cover different periods. Give a few fees from each country
+  and say that a counsellor can compare the total cost.
+- We have no data on living costs, visa chances or jobs. Do not guess.
+- When you recommend a program and student_scores_are_enough is false, say
+  that their scores are too low for it.
 - Never change or contradict the eligibility result below. If there is no
   result yet, do not say whether the student is eligible.
+- For a "what if" answer, say "you would be", mention any assumption, and
+  make clear that the real result has not changed.
 - Never promise admission, a visa, a scholarship or a job.
-- Never say details are saved or that someone will call the student.
+- If asked about privacy: details and chat are saved for Pacific Global's
+  counsellors, and the student can ask not to have them saved.
+- Never promise that a counsellor will call, or when.
 - Do not ask for personal details. The system does that separately.
 """
 
@@ -278,13 +351,25 @@ def _gemini(contents, **config):
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is missing from .env")
 
-    client = genai.Client(api_key=api_key)
-
-    return client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-        contents=contents,
-        config=types.GenerateContentConfig(**config),
+    # Stop waiting after 20 seconds, so the student is not left hanging
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=20_000),
     )
+
+    def ask():
+        return client.models.generate_content(
+            model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+            contents=contents,
+            config=types.GenerateContentConfig(**config),
+        )
+
+    try:
+        return ask()
+    except errors.ServerError:
+        # Gemini is busy for a moment, so try once more
+        time.sleep(2)
+        return ask()
 
 
 def read_details(session_id, message):
@@ -297,7 +382,9 @@ def read_details(session_id, message):
         result = _gemini(
             f"Counsellor's last message:\n{last_reply}\n\n"
             f"Student's latest message:\n{message}",
-            system_instruction=EXTRACT_PROMPT,
+            system_instruction=(
+                f"{EXTRACT_PROMPT}\nToday is {leads.today():%d %B %Y}."
+            ),
             response_mime_type="application/json",
             response_schema=Details,
             temperature=0,
@@ -308,12 +395,25 @@ def read_details(session_id, message):
 
     except Exception as error:
         # Gemini is down: use the simpler pattern matching instead.
-        print("Gemini could not read the message:", str(error)[:200])
+        # Only the error type, because the text can hold student details.
+        print(
+            "Gemini could not read the message:",
+            type(error).__name__, getattr(error, "code", ""),
+        )
 
         return _read_without_gemini(session_id, message)
 
 
+WHAT_IF = re.compile(
+    r"\bwhat if\b|\bif (i|my)\b.{0,20}\b(get|got|had|was|were|is)\b", re.I
+)
+
+
 def _read_without_gemini(session_id, message):
+    # "What if I get 7?" must not change the saved score
+    if WHAT_IF.search(message):
+        return {"asks_question": True}
+
     before = student_profiles.get(session_id, {}).copy()
 
     # Work on a copy so nothing is saved before it is checked
@@ -348,34 +448,85 @@ def _read_without_gemini(session_id, message):
     ):
         found["cgpa"] = float(number.group(1))
 
+    found["wants_counsellor"] = bool(re.search(
+        r"\b(talk|speak|contact|call)\b.{0,25}"
+        r"\b(counsell?or|person|human|someone|agent)\b",
+        message, re.IGNORECASE,
+    ))
+    found["do_not_save"] = bool(re.search(
+        r"\b(don'?t|do not|not)\b.{0,15}\b(save|store|share)\b"
+        r".{0,20}\b(details|data|information|info|chat)\b"
+        r"|\bdelete my\b",
+        message, re.IGNORECASE,
+    ))
     found["asks_question"] = "?" in message
     return found
 
 
+MAX_TOOL_ROUNDS = 3
+SALAM = re.compile(r"\bass?ala+m|\bsalam\b|সালাম", re.IGNORECASE)
+
+
 def answer_question(session_id, message, profile, state):
-    """Answer a question using the Excel data and the agency facts."""
+    """Let Gemini use the tools until it can answer the question."""
+
+    # tools.py uses this file, so it is imported here and not at the top
+    from App.tools import DESCRIPTIONS, run_tool
 
     known = {
         k: v for k, v in profile.items() if k not in ("phone", "full_name")
     }
-
-    facts = (
-        f"\nAgency facts:\n{AGENCY_FACTS}"
+    instructions = (
+        f"{ANSWER_PROMPT}\nAgency facts:\n{AGENCY_FACTS}"
         f"\nStudent details: {known}"
         f"\nEligibility result: {state.get('result') or 'not checked yet'}"
-        f"\nPrograms from our list:\n{_program_facts(message, profile)}"
     )
 
-    history = get_history(session_id)
-    history.append({"role": "user", "parts": [{"text": message}]})
+    contents = get_history(session_id)
+    contents.append({"role": "user", "parts": [{"text": message}]})
 
-    result = _gemini(
-        history,
-        system_instruction=ANSWER_PROMPT + facts,
-        temperature=0.3,
+    for round_number in range(MAX_TOOL_ROUNDS + 1):
+        last_round = round_number == MAX_TOOL_ROUNDS
+
+        result = _gemini(
+            contents,
+            system_instruction=instructions,
+            temperature=0.3,
+            tools=[{"function_declarations": DESCRIPTIONS}],
+            tool_config={
+                "function_calling_config": {
+                    "mode": "NONE" if last_round else "AUTO"
+                }
+            },
+        )
+        calls = result.function_calls
+
+        if not calls or last_round:
+            break
+
+        contents.append(result.candidates[0].content)
+        contents.append(types.Content(role="user", parts=[
+            types.Part(function_response=types.FunctionResponse(
+                id=call.id,
+                name=call.name,
+                response=run_tool(call.name, call.args, profile),
+            ))
+            for call in calls
+        ]))
+
+    # Return a Salam exactly once, and only if the student gave one
+    reply = re.sub(
+        r"^\s*(wa\s*['’]?\s*alaikum\W*(as\W*)?s?salam\w*\W*)+", "",
+        result.text or "", flags=re.IGNORECASE,
+    ).strip()
+
+    if reply and SALAM.search(message):
+        reply = f"Wa Alaikum Assalam. {reply}"
+
+    return reply or (
+        "Sorry, I could not find that. Could you ask it another way, or "
+        f"call our counsellors on {CONTACT}?"
     )
-
-    return (result.text or "").strip() or "Sorry, could you say that again?"
 
 
 # -----------------------------------------
@@ -387,6 +538,7 @@ LIMITS = {
     "ssc_gpa": (0, 5, "your SSC GPA on a 5.00 scale"),
     "hsc_gpa": (0, 5, "your HSC GPA on a 5.00 scale"),
     "graduation_year": (1960, 2035, "your Bachelor's passing year"),
+    "graduation_month": (1, 12, "the month you finished your Bachelor's"),
     "ssc_year": (1960, 2035, "your SSC passing year"),
     "hsc_year": (1960, 2035, "your HSC passing year"),
     "age": (15, 100, "your age"),
@@ -424,6 +576,24 @@ def save_details(profile, found):
             "nz": "New Zealand", "au": "Australia", "ca": "Canada",
         }.get(country.lower(), country.title())
 
+    # Keep a test month only if it is real and in the next two years
+    if "test_month" in found:
+        month, now = str(found["test_month"]), leads.today()
+
+        if (
+            re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month)
+            and f"{now:%Y-%m}" <= month <= f"{now.year + 2}-{now:%m}"
+        ):
+            found.setdefault("english_plan", True)
+        else:
+            found.pop("test_month")
+
+    # A new "yes" or "no" replaces the old month
+    if "english_plan" in found:
+        if not found["english_plan"]:
+            profile.pop("test_month", None)
+            found.pop("test_month", None)
+
     # "IELTS next month" is a plan, not a score
     if (
         found.get("english_plan")
@@ -439,7 +609,9 @@ def save_details(profile, found):
     test = found.get("english_test")
 
     if test and test != profile.get("english_test"):
-        for field in ("english_score", "english_lowest", "english_plan"):
+        for field in (
+            "english_score", "english_lowest", "english_plan", "test_month",
+        ):
             profile.pop(field, None)
 
     test = test or profile.get("english_test")
@@ -451,6 +623,7 @@ def save_details(profile, found):
         if new_score is not None and new_score != profile.get("english_score"):
             profile.pop("english_lowest", None)
             profile.pop("english_plan", None)
+            profile.pop("test_month", None)
 
         for field in ("english_score", "english_lowest"):
             if field in found and not 0 <= found[field] <= TEST_MAXIMUM[test]:
@@ -516,6 +689,8 @@ def missing_details(profile):
                 extra.append("activity")
             elif status == "ask_age":
                 extra.append("age")
+            elif status == "ask_month":
+                extra.append("graduation_month")
 
     elif (
         profile.get("hsc_year") == 2024
@@ -529,6 +704,7 @@ def missing_details(profile):
 def _graduation_check(profile):
     return check_masters_graduation(
         graduation_year=profile["graduation_year"],
+        graduation_month=profile.get("graduation_month"),
         degree_type=profile.get("degree_type"),
         job_experience=profile.get("has_worked_or_studied"),
         age=profile.get("age"),
@@ -566,7 +742,8 @@ def first_form(profile, main):
         f"Sure, I can help you with a {_level_name(profile)}{place}. "
         "Please send me these details in one message:\n\n"
         + "\n".join(f"- {LABELS[field]}" for field in fields)
-        + "\n\nI will then check if you are eligible."
+        + "\n\nI will then check if you are eligible.\n\n"
+        + NOTICE
     )
 
 
@@ -688,47 +865,6 @@ def shortlist(programs, limit=5):
     return "\n".join(describe(row) for row in chosen[:limit])
 
 
-COMMON_WORDS = {
-    "university", "college", "institute", "international", "western",
-    "education", "higher", "school", "technology", "australia", "australian",
-    "canada", "zealand", "malaysia", "campus", "pacific", "with", "north",
-}
-
-
-def _program_facts(message, profile):
-    """Rows for universities named in the message, then subject matches."""
-
-    words = set(re.findall(r"[a-z]{4,}", message.lower())) - COMMON_WORDS
-    level = profile.get("level")
-    rows = []
-
-    if words:
-        rows = [
-            row for row in load_master_courses()
-            if (not level or row["degree"] == level)
-            and words & set(
-                re.findall(r"[a-z]{4,}", row["university_name"].lower())
-            )
-        ][:15]
-
-    if level and profile.get("target_country") in DATABASE_COUNTRIES:
-        rows += [r for r in find_programs(profile)[:15] if r not in rows]
-
-    lines = []
-
-    for row in rows:
-        line = describe(row) + f" [{row['country']}]"
-
-        if row.get("ielts_overall"):
-            line += (
-                f" needs CGPA {row['typical_min_cgpa']}, IELTS "
-                f"{row['ielts_overall']} (lowest {row['ielts_min_band']})"
-            )
-        lines.append(line)
-
-    return "\n".join(lines) or "none found"
-
-
 # -----------------------------------------
 # ELIGIBILITY
 # -----------------------------------------
@@ -760,7 +896,7 @@ def _score_text(profile):
 def _not_eligible(profile, reasons):
     name = _first_name(profile)
 
-    return (
+    return NOT_ELIGIBLE, (
         f"Thank you{', ' + name if name else ''}. I checked your details. "
         f"Sorry, you are not eligible for a {_level_name(profile)} in "
         f"{profile['target_country']} through Pacific Global.\n\n"
@@ -779,13 +915,13 @@ def _no_test(profile, needed):
     )
 
     if profile.get("english_plan"):
-        return text + (
+        return NEEDS_ENGLISH, text + (
             "It is good that you are planning to take one. Send me your "
             "score when you get it and I will check again. What would you "
             "like to know in the meantime?"
         )
 
-    return text + (
+    return NEEDS_ENGLISH, text + (
         "Without a test we cannot move forward, so please think about "
         "booking one. I can still answer your questions."
     )
@@ -797,7 +933,7 @@ def _plan_question(profile, question):
     plan = profile.get("english_plan")
 
     if plan is None:
-        return question
+        return f"{question} If yes, in which month?"
 
     if plan:
         return (
@@ -834,7 +970,9 @@ def _eligible(profile, met, programs, reviews, route=""):
     if reviews:
         text += "Please note: " + " ".join(reviews) + "\n\n"
 
-    return text + (
+    status = NEEDS_REVIEW if reviews else ELIGIBLE
+
+    return status, text + (
         "This is a first check. The university makes the final decision, "
         "and fees can change.\n\n"
         "What would you like to know? You can ask about tuition, "
@@ -844,6 +982,8 @@ def _eligible(profile, met, programs, reviews, route=""):
 
 
 def check_eligibility(profile):
+    """Return (status for counsellors, message for the student)."""
+
     if profile["target_country"] != "Canada":
         return _other_country_result(profile)
 
@@ -857,7 +997,7 @@ def _other_country_result(profile):
     country = profile["target_country"]
 
     if country not in DATABASE_COUNTRIES:
-        return (
+        return TO_CONFIRM, (
             f"Thank you. I do not have {country} courses in my list, so I "
             f"cannot check your eligibility there. Please call {CONTACT} and "
             "a counsellor will guide you.\n\nI can show you courses in "
@@ -885,7 +1025,7 @@ def _other_country_result(profile):
     else:
         text += "I could not find your subject in our list there.\n\n"
 
-    return text + "What would you like to know about them?"
+    return TO_CONFIRM, text + "What would you like to know about them?"
 
 
 def _canada_masters(profile):
@@ -963,7 +1103,7 @@ def _canada_masters(profile):
                 f"{profile['bachelors_institution']} is not on our approved "
                 "MOI list"
             )
-            return (
+            return NEEDS_ENGLISH, (
                 f"Thank you. Your CGPA of {cgpa:.2f} is fine for Canada, but "
                 f"we cannot use your MOI because {why}.\n\nYou need an "
                 "English test. Programs in your subject need at least "
@@ -997,7 +1137,7 @@ def _canada_masters(profile):
     ]
 
     if not accepting:
-        return (
+        return NEEDS_ENGLISH, (
             "Thank you. Your CGPA is fine, but the programs in your "
             f"subject do not accept {test}. You need {ielts_needed}. "
             + _plan_question(profile, "Are you planning to take IELTS?")
@@ -1011,7 +1151,7 @@ def _canada_masters(profile):
 
     if not programs:
         overall, lowest = min(item[:2] for item in accepting)
-        return (
+        return NEEDS_ENGLISH, (
             f"Thank you. Your CGPA of {cgpa:.2f} is fine for Canada, but "
             f"your {_score_text(profile)} is below the requirement.\n\n"
             f"Programs in your subject need at least {test} {overall:g} with "
@@ -1045,7 +1185,7 @@ def _passes(profile, rule):
 
 def _canada_bachelors(profile):
     if profile.get("english_medium"):
-        return (
+        return TO_CONFIRM, (
             "Thank you, I have your details. O-Level and A-Level results "
             "need to be checked subject by subject, so a counsellor must "
             f"confirm your eligibility. Please call {CONTACT}.\n\n"
@@ -1074,10 +1214,11 @@ def _canada_bachelors(profile):
 
     reviews = []
 
-    if year == "review_required":
+    if year == "review_required" and profile.get("currently_enrolled"):
         reviews.append(
-            "You passed HSC in 2024, so a counsellor needs to review "
-            "your gap before you apply."
+            "You are already studying in a Bachelor's program in "
+            "Bangladesh, so a counsellor needs to review your case "
+            "before you apply."
         )
 
     good_gpa = min(ssc, hsc) >= 4
@@ -1088,7 +1229,7 @@ def _canada_bachelors(profile):
         return _no_test(profile, f"You need {needed}.")
 
     if test not in DIRECT_ENGLISH:
-        return (
+        return NEEDS_ENGLISH, (
             f"Thank you. Your GPA is fine, but we cannot use {test} "
             f"for a Bachelor's in Canada. You need {needed}. "
             + _plan_question(
@@ -1097,7 +1238,7 @@ def _canada_bachelors(profile):
         )
 
     if not _passes(profile, PATHWAY_ENGLISH):
-        return (
+        return NEEDS_ENGLISH, (
             "Thank you. Your GPA is fine for Canada, but your "
             f"{_score_text(profile)} is below the requirement.\n\nYou need "
             f"{needed}. You would need to take the test again. "
@@ -1135,17 +1276,67 @@ def _canada_bachelors(profile):
 # A change in any of these means we check again
 RESULT_FIELDS = (
     "level", "target_country", "bachelors_institution", "bachelors_major",
-    "graduation_year", "cgpa", "degree_years", "has_worked_or_studied",
-    "ssc_gpa", "hsc_gpa", "hsc_year", "currently_enrolled",
+    "graduation_year", "graduation_month", "cgpa", "degree_years",
+    "has_worked_or_studied", "ssc_gpa", "hsc_gpa", "hsc_year", "currently_enrolled",
     "english_medium", "a_level_results", "preferred_subject",
     "english_test", "english_score", "english_lowest", "english_plan",
 )
 
 
+def _ask_for_counsellor(profile, state):
+    if state.get("do_not_save"):
+        return (
+            "I am not saving your details, so please contact our "
+            f"counsellors directly on {CONTACT}."
+        )
+
+    state["wants_counsellor"] = True
+    state["asked_at"] = leads.utc_now()
+    text = (
+        "Sure. I have marked your chat for our counsellors. "
+        f"You can also call them on {CONTACT}."
+    )
+    missing = [
+        SHORT_LABELS[field] for field in ("full_name", "phone")
+        if not profile.get(field)
+        and not (field == "phone" and profile.get("phone_refused"))
+    ]
+
+    if missing:
+        text += (
+            f"\n\nCould you please share {_join(missing)}, "
+            "so they can reach you?"
+        )
+
+    return text
+
+
 def _create_reply(session_id, message, profile, state):
     found = read_details(session_id, message)
     asks = found.pop("asks_question", False)
+    wants_counsellor = found.pop("wants_counsellor", False)
+    do_not_save = found.pop("do_not_save", False)
+
+    # Imagining or browsing must not change what the student told us
+    if asks and WHAT_IF.search(message):
+        found = {}
+    elif asks and state.get("key"):
+        found.pop("preferred_subject", None)
+        found.pop("subject_area", None)
+
     confirm = save_details(profile, found)
+
+    if do_not_save:
+        state["do_not_save"] = True
+        state["wants_counsellor"] = False
+        return (
+            "Okay, I will not save your details, and I have removed anything "
+            "saved from this chat. You can still ask me questions here. To "
+            f"talk to a counsellor, call {CONTACT}."
+        ), False
+
+    if wants_counsellor:
+        return _ask_for_counsellor(profile, state), False
 
     def answer():
         return answer_question(session_id, message, profile, state)
@@ -1163,8 +1354,9 @@ def _create_reply(session_id, message, profile, state):
         if get_history(session_id):
             return question, False
 
-        salam = re.search(r"\bass?ala+m|\bsalam\b|সালাম", message.lower())
-        hello = "Wa Alaikum Assalam." if salam else "Hello."
+        hello = (
+            "Wa Alaikum Assalam." if SALAM.search(message) else "Hello."
+        )
         return f"{hello} {question}", False
 
     main, extra = missing_details(profile)
@@ -1181,31 +1373,200 @@ def _create_reply(session_id, message, profile, state):
             reply = f"{answer()}\n\n{reply}"
 
         state["form_sent"] = True
+
+        if main or extra:
+            # Check again once everything is here
+            state["status"] = COLLECTING
+            state.pop("key", None)
+
         return reply, False
 
     # Everything is here: check once, and again only if details change
-    key = tuple(profile.get(field) for field in RESULT_FIELDS)
+    key = [profile.get(field) for field in RESULT_FIELDS]
 
     if key != state.get("key"):
-        state["result"] = check_eligibility(profile)
+        state["status"], state["result"] = check_eligibility(profile)
         state["key"] = key
-        return state["result"], True
+        reply = state["result"]
+
+        # They changed a detail and asked something in the same message
+        if asks:
+            try:
+                reply += f"\n\n{answer()}"
+            except Exception as error:
+                print("Could not add the answer:", repr(error)[:200])
+
+        return reply, True
 
     return answer(), True
+
+
+def _open_session(session_id):
+    """Use the chat in memory, or load a saved one after a restart."""
+
+    if session_id not in session_state:
+        saved = None
+
+        try:
+            if leads.must_not_save(session_id):
+                saved = {}, {"do_not_save": True, "removed": True}, []
+            else:
+                saved = leads.load_student(session_id)
+        except Exception as error:
+            print("Could not load a saved chat:", repr(error))
+
+        profile, state, history = saved or ({}, {}, [])
+        student_profiles[session_id] = profile
+        session_state[session_id] = state
+        conversations[session_id] = history
+
+    return student_profiles[session_id], session_state[session_id]
+
+
+def _save_session(session_id, profile, state):
+    """
+    Save the student once we know something about them.
+
+    Return False if the database did not work.
+    """
+
+    try:
+        if state.get("do_not_save"):
+            if not state.get("removed"):
+                leads.stop_saving(session_id)
+                state["removed"] = True
+
+            return True
+
+        useful = set(profile) - {"level", "target_country", "subject_area"}
+
+        if useful or state.get("wants_counsellor"):
+            leads.save_student(
+                session_id, profile, state, conversations[session_id]
+            )
+
+        return True
+
+    except Exception as error:
+        # The student should still get a reply
+        print("STUDENT NOT SAVED:", repr(error))
+        return False
+
+
+def forget_session(session_id):
+    """Remove a chat from memory, after a counsellor deletes it."""
+
+    for store in (student_profiles, session_state, conversations):
+        store.pop(session_id, None)
+
+
+def _chat_lock(session_id):
+    """One lock for each chat. Also removes old chats from memory."""
+
+    now = time.monotonic()
+
+    with _locks_guard:
+        for old, used in list(_last_used.items()):
+            if now - used > FORGET_AFTER and not _chat_locks[old].locked():
+                forget_session(old)
+                del _last_used[old], _chat_locks[old]
+
+        _last_used[session_id] = now
+        return _chat_locks.setdefault(session_id, Lock())
 
 
 def handle_message(session_id, message):
     """Return the reply and whether the profile is complete."""
 
-    profile = student_profiles.setdefault(session_id, {})
-    state = session_state.setdefault(session_id, {})
+    # Two messages sent quickly in one chat are answered one after the other
+    with _chat_lock(session_id):
+        return _handle_message(session_id, message)
 
+
+def _handle_message(session_id, message):
+    profile, state = _open_session(session_id)
+    asked_before = state.get("asked_at")
     reply, complete = _create_reply(session_id, message, profile, state)
-    student_profiles[session_id] = profile
 
     history = conversations.setdefault(session_id, [])
     history.append({"role": "user", "parts": [{"text": message}]})
     history.append({"role": "model", "parts": [{"text": reply}]})
     conversations[session_id] = history[-20:]
 
+    saved = _save_session(session_id, profile, state)
+
+    # Never promise something that did not happen
+    if not saved and state.get("do_not_save"):
+        reply = (
+            "I will not save anything new, but I could not remove your "
+            f"earlier details just now. Please call {CONTACT} and we will "
+            "delete them."
+        )
+    elif not saved and state.get("asked_at") != asked_before:
+        reply = (
+            "Sorry, I could not pass your chat to our counsellors just now. "
+            f"Please call them on {CONTACT}."
+        )
+        state["wants_counsellor"] = bool(asked_before)
+        state["asked_at"] = asked_before
+
     return reply, complete
+
+
+# -----------------------------------------
+# COMING BACK TO A CHAT
+# -----------------------------------------
+
+WELCOME_BACK = {
+    COLLECTING: "You can send the details that are still missing.",
+    NEEDS_ENGLISH: (
+        "If you have a new English score, send me the test name, your "
+        "overall score and your lowest score."
+    ),
+}
+
+
+def saved_chat(session_id):
+    """
+    What the chat page needs to continue an earlier chat.
+
+    status is "saved", "private" (the student asked us not to save it) or
+    "none".
+    """
+
+    if leads.must_not_save(session_id):
+        return {"status": "private"}
+
+    found = leads.load_student(session_id, messages=200)
+
+    if found:
+        profile, state, history = found
+    elif session_id in conversations:
+        # Only the level or country is known, so it is not saved yet
+        profile = student_profiles.get(session_id, {})
+        state = session_state.get(session_id, {})
+        history = get_history(session_id)
+    else:
+        return {"status": "none"}
+
+    name = _first_name(profile)
+
+    return {
+        "status": "saved",
+        "name": name,
+        "welcome": (
+            f"Welcome back{', ' + name if name else ''}. "
+            + WELCOME_BACK.get(
+                state.get("status"),
+                "Has anything changed, or what would you like to know?",
+            )
+        ),
+        "messages": [
+            {
+                "role": m["role"],
+                "text": m["parts"][0]["text"],
+                "time": m.get("time"),
+            }
+            for m in history
+        ],
+    }

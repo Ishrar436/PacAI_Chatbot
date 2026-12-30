@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Students - Pacific Global</title>
+  <style>
+    :root {
+      --page: #ffffff;
+      --text: #1d2421;
+      --muted: #5f6b66;
+      --line: #d9dfdc;
+      --soft: #f0f3f1;
+      --green: #0b5d4e;
+      --error: #a3291f;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--text);
+      font: 15px/1.5 "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+
+    :focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 2px;
+    }
+
+    header, main { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px 20px;
+      padding-top: 20px;
+      padding-bottom: 16px;
+    }
+
+    h1 { margin: 0; font-size: 22px; font-weight: 600; }
+    h2 { margin: 0; font-size: 19px; font-weight: 600; }
+    h3 { margin: 24px 0 8px; font-size: 15px; font-weight: 600; }
+    a { color: var(--green); }
+
+    .views { display: flex; gap: 22px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+
+    .views button {
+      padding: 8px 0 10px;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      background: none;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .views button[aria-pressed="true"] { border-color: var(--green); color: var(--text); }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    input, select, textarea {
+      min-height: 40px;
+      padding: 7px 10px;
+      border: 1px solid var(--muted);
+      border-radius: 5px;
+      background: var(--page);
+    }
+
+    #search { flex: 1 1 220px; }
+
+    .count { margin: 0 0 8px; color: var(--muted); }
+    .error { color: var(--error); }
+
+    .table-wrap { overflow-x: auto; margin-bottom: 40px; }
+
+    table { width: 100%; border-collapse: collapse; }
+
+    th, td {
+      padding: 10px 12px 10px 0;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th { font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+    td:first-child, .why { min-width: 170px; }
+    td.nowrap { white-space: nowrap; }
+    tbody tr:hover { background: var(--soft); }
+
+    .name {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--green);
+      font-weight: 600;
+      text-align: left;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .small { display: block; font-size: 13px; color: var(--muted); }
+    .reason { font-weight: 600; }
+    .quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .quick .button { padding: 0 12px; }
+    #why { margin: 14px 0 0; padding: 0; list-style: none; font-weight: 600; }
+    #points { margin: 0 0 4px; padding-left: 20px; }
+    .asked { display: block; font-size: 13px; font-weight: 600; color: var(--error); }
+
+    dialog {
+      width: min(620px, 100vw);
+      max-width: none;
+      height: 100dvh;
+      max-height: none;
+      margin: 0 0 0 auto;
+      padding: 20px 24px 40px;
+      border: 0;
+      border-left: 1px solid var(--line);
+      background: var(--page);
+      color: var(--text);
+      overflow-y: auto;
+    }
+
+    dialog::backdrop { background: rgba(20, 30, 26, .4); }
+
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+    .button {
+      min-height: 40px;
+      padding: 0 16px;
+      border: 1px solid var(--muted);
+      border-radius: 5px;
+      background: var(--page);
+    }
+
+    .button.main { border-color: var(--green); background: var(--green); color: #fff; font-weight: 600; }
+    .button.delete { border-color: var(--error); color: var(--error); }
+
+    dl { display: grid; grid-template-columns: minmax(130px, 200px) 1fr; gap: 6px 16px; margin: 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+
+    label { display: block; margin: 12px 0 4px; }
+    textarea { width: 100%; min-height: 90px; resize: vertical; }
+
+    .message { margin-bottom: 14px; }
+    .message b { font-size: 13px; }
+    .message p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .message.user p { padding-left: 10px; border-left: 3px solid var(--green); }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>Students</h1>
+    <a href="/counsellor/export">Download Excel</a>
+  </header>
+
+  <main>
+    <div class="views">
+      <button type="button" id="viewCalls" aria-pressed="true">Call today</button>
+      <button type="button" id="viewAll" aria-pressed="false">All students</button>
+    </div>
+
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search name or phone" aria-label="Search name or phone">
+      <select id="followFilter" aria-label="Follow-up">
+        <option value="">All follow-ups</option>
+        <option>New</option>
+        <option>Contacted</option>
+        <option>Closed</option>
+      </select>
+      <select id="resultFilter" aria-label="Result">
+        <option value="">All results</option>
+        <option>Eligible</option>
+        <option>Eligible, needs review</option>
+        <option>Needs English score</option>
+        <option>Counsellor to confirm</option>
+        <option>Not eligible</option>
+        <option>Collecting details</option>
+      </select>
+      <button class="button" id="refresh" type="button">Refresh</button>
+    </div>
+
+    <p class="count" id="count" role="status">Loading...</p>
+
+    <div class="table-wrap">
+      <table id="table" hidden>
+        <thead>
+          <tr>
+            <th>Student</th>
+            <th>Phone</th>
+            <th id="reasonHead">Why call</th>
+            <th>Plan</th>
+            <th>Result</th>
+            <th>Follow-up</th>
+            <th>Last chat</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <dialog id="panel" aria-labelledby="panelName">
+    <div class="row">
+      <h2 id="panelName"></h2>
+      <button class="button" id="close" type="button">Close</button>
+    </div>
+    <ul id="why"></ul>
+    <dl id="summary" style="margin-top:16px"></dl>
+
+    <h3>Summary and message</h3>
+    <p style="margin:0">The AI reads the chat, writes a short summary and suggests a WhatsApp message. Check it before you send it.</p>
+    <div class="quick">
+      <button class="button" id="draftEnglish" type="button">Write in English</button>
+      <button class="button" id="draftBangla" type="button">Write in Bangla</button>
+    </div>
+    <p id="draftStatus" role="status" style="margin:8px 0 0"></p>
+    <div id="draft" hidden>
+      <label>Summary</label>
+      <ul id="points"></ul>
+      <label for="message">Message</label>
+      <textarea id="message" style="min-height:130px"></textarea>
+      <div class="quick">
+        <button class="button" id="copy" type="button">Copy message</button>
+        <button class="button" id="whatsapp" type="button">Copy and open WhatsApp</button>
+      </div>
+    </div>
+
+    <h3>Follow-up</h3>
+    <label for="followUp">Status</label>
+    <select id="followUp">
+      <option>New</option>
+      <option>Contacted</option>
+      <option>Closed</option>
+    </select>
+    <label for="nextCall">Call again on</label>
+    <input id="nextCall" type="date">
+    <div class="quick">
+      <button class="button" type="button" data-days="1">Tomorrow</button>
+      <button class="button" type="button" data-days="3">In 3 days</button>
+      <button class="button" type="button" data-days="7">In a week</button>
+      <button class="button" type="button" data-days="">No reminder</button>
+    </div>
+    <label for="notes">Notes</label>
+    <textarea id="notes" maxlength="5000"></textarea>
+    <div class="row" style="justify-content:flex-start;margin-top:10px">
+      <button class="button main" id="save" type="button">Save</button>
+      <span id="saved" role="status"></span>
+    </div>
+
+    <h3>Details</h3>
+    <dl id="details"></dl>
+
+    <h3>Chat</h3>
+    <div id="chat"></div>
+
+    <h3>Delete</h3>
+    <p style="margin-top:0">This removes the student and their chat for good.</p>
+    <button class="button delete" id="remove" type="button">Delete student</button>
+  </dialog>
+
+  <script>
+    'use strict';
+
+    const $ = id => document.getElementById(id);
+    let students = [];
+    let today = '';
+    let view = 'calls';
+    let current = null;
+    let currentPhone = null;
+    let unsaved = false;
+
+    // Student text is always added as text, never as HTML.
+    function make(tag, text, className) {
+      const element = document.createElement(tag);
+      if (text !== undefined) element.textContent = text;
+      if (className) element.className = className;
+      return element;
+    }
+
+    function when(value) {
+      return new Date(value).toLocaleString([], {
+        day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'
+      });
+    }
+
+    function dayName(day) {
+      return new Date(day + 'T00:00').toLocaleDateString([], { day: 'numeric', month: 'short' });
+    }
+
+    // Bangladeshi numbers are often written without 88
+    function fullNumber(phone) {
+      return /^01\d{9}$/.test(phone) ? '88' + phone : phone;
+    }
+
+    function daysFromToday(days) {
+      const day = new Date(today + 'T00:00Z');
+      day.setUTCDate(day.getUTCDate() + days);
+      return day.toISOString().slice(0, 10);
+    }
+
+    function changed() {
+      unsaved = true;
+      $('saved').textContent = '';
+    }
+
+    function setView(name) {
+      view = name;
+      $('viewCalls').setAttribute('aria-pressed', String(name === 'calls'));
+      $('viewAll').setAttribute('aria-pressed', String(name === 'all'));
+      show();
+    }
+
+    function levelName(level) {
+      return { masters: "Master's", bachelors: "Bachelor's" }[level] || 'Not decided';
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch('/counsellor/students' + path, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', 'X-Pac-AI': '1' }
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    }
+
+    async function load() {
+      try {
+        const data = await api('');
+        students = data.students;
+        today = data.today;
+        $('count').classList.remove('error');
+        show();
+      } catch (_) {
+        $('count').textContent = "Couldn't load the students. Check that the server is running, then press Refresh.";
+        $('count').classList.add('error');
+      }
+    }
+
+    function show() {
+      const words = $('search').value.trim().toLowerCase();
+      const follow = $('followFilter').value;
+      const result = $('resultFilter').value;
+
+      const calls = students.filter(s => s.reasons.length);
+      $('viewCalls').textContent = 'Call today (' + calls.length + ')';
+      $('viewAll').textContent = 'All students (' + students.length + ')';
+
+      // The students arrive newest first, and sort() keeps that order
+      const from = view === 'calls' ? calls.sort((a, b) => a.order - b.order) : students;
+      $('reasonHead').hidden = view !== 'calls';
+
+      const list = from.filter(s =>
+        (!words || ((s.name || '') + ' ' + (s.phone || '')).toLowerCase().includes(words)) &&
+        (!follow || s.follow_up === follow) &&
+        (!result || s.result === result)
+      );
+
+      $('table').hidden = !list.length;
+      $('count').textContent = !students.length
+        ? 'No students yet. They appear here after they share details in the chat.'
+        : !from.length
+          ? 'Nobody to call today.'
+        : !list.length
+          ? 'No students match these filters.'
+          : list.length + (list.length === 1 ? ' student' : ' students');
+
+      $('rows').replaceChildren(...list.map(s => {
+        const row = make('tr');
+
+        const who = make('td');
+        const open = make('button', s.name || 'No name yet', 'name');
+        open.type = 'button';
+        open.addEventListener('click', () => openStudent(s.id));
+        who.append(open);
+        if (s.facts) who.append(make('span', s.facts, 'small'));
+        if (view === 'all' && s.wants_counsellor && s.follow_up === 'New') {
+          who.append(make('span', 'Asked for a counsellor', 'asked'));
+        }
+
+        const phone = make('td', undefined, 'nowrap');
+        if (s.phone) {
+          const call = make('a', s.phone);
+          call.href = 'tel:+' + fullNumber(s.phone);
+          phone.append(call);
+        } else {
+          phone.append('Not given');
+        }
+
+        const why = make('td', undefined, 'why');
+        s.reasons.forEach((reason, i) => why.append(make('span', reason, i ? 'small' : 'reason')));
+        why.hidden = view !== 'calls';
+
+        const follow = make('td', s.follow_up);
+        if (s.next_call) follow.append(make('span', 'Call on ' + dayName(s.next_call), 'small'));
+
+        if (s.same_phone) phone.append(make('span', 'Also in another chat', 'small'));
+
+        const plan = make('td', levelName(s.level));
+        plan.append(make('span', s.country || 'No country yet', 'small'));
+
+        row.append(who, phone, why, plan, make('td', s.result),
+          follow, make('td', when(s.updated_at), 'nowrap'));
+        return row;
+      }));
+    }
+
+    function fillList(element, pairs) {
+      element.replaceChildren(...pairs.flatMap(([label, value]) =>
+        [make('dt', label), make('dd', String(value))]));
+    }
+
+    async function openStudent(id) {
+      try {
+        const s = await api('/' + id);
+        current = id;
+        unsaved = false;
+        $('panelName').textContent = s.name || 'No name yet';
+        fillList($('summary'), [
+          ['Phone', s.phone || 'Not given'],
+          ['Plan', levelName(s.level) + ', ' + (s.country || 'no country yet')],
+          ['Result', s.result],
+          ['Asked for counsellor', s.wants_counsellor ? 'Yes' : 'No'],
+          ['First chat', when(s.created_at)]
+        ]);
+        $('why').replaceChildren(...s.reasons.map(reason => make('li', reason)));
+        $('draft').hidden = true;
+        $('draftStatus').textContent = '';
+        $('whatsapp').hidden = !s.phone;
+        currentPhone = s.phone;
+        $('nextCall').value = s.next_call || '';
+        $('nextCall').min = daysFromToday(0);
+        $('followUp').value = s.follow_up;
+        $('notes').value = s.notes;
+        $('saved').textContent = '';
+        fillList($('details'), s.details.length ? s.details : [['None yet', '']]);
+        $('chat').replaceChildren(...s.messages.map(m => {
+          const box = make('div', undefined, 'message ' + (m.role === 'user' ? 'user' : 'bot'));
+          box.append(make('b', m.role === 'user' ? 'Student' : 'Pac AI'), make('p', m.text));
+          return box;
+        }));
+        $('panel').showModal();
+        $('panel').scrollTop = 0;
+      } catch (_) {
+        $('count').textContent = "Couldn't open this student. Press Refresh and try again.";
+        $('count').classList.add('error');
+      }
+    }
+
+    async function save() {
+      try {
+        await api('/' + current, {
+          method: 'PUT',
+          body: JSON.stringify({
+            follow_up: $('followUp').value,
+            notes: $('notes').value,
+            next_call: $('nextCall').value || null
+          })
+        });
+        unsaved = false;
+        $('saved').textContent = 'Saved';
+        load();
+      } catch (_) {
+        $('saved').textContent = "Couldn't save. Please try again.";
+      }
+    }
+
+    async function writeDraft(language) {
+      const id = current;
+      const buttons = [$('draftEnglish'), $('draftBangla')];
+      buttons.forEach(b => { b.disabled = true; });
+      $('draftStatus').textContent = 'Writing...';
+      try {
+        const draft = await api('/' + id + '/draft', {
+          method: 'POST',
+          body: JSON.stringify({ language })
+        });
+        if (id !== current) return;
+        $('points').replaceChildren(...draft.summary.map(point => make('li', point)));
+        $('message').value = draft.message;
+        $('draft').hidden = false;
+        $('draftStatus').textContent = '';
+      } catch (_) {
+        if (id === current) $('draftStatus').textContent = "Couldn't write it. Please try again in a minute.";
+      } finally {
+        buttons.forEach(b => { b.disabled = false; });
+      }
+    }
+
+    async function copyMessage() {
+      try {
+        await navigator.clipboard.writeText($('message').value);
+        $('draftStatus').textContent = 'Message copied.';
+      } catch (_) {
+        $('message').select();
+        $('draftStatus').textContent = "Couldn't copy. Press Ctrl+C.";
+      }
+    }
+
+    async function remove() {
+      const name = $('panelName').textContent;
+      if (!confirm('Delete ' + name + ' and their chat? This cannot be undone.')) return;
+      try {
+        await api('/' + current, { method: 'DELETE' });
+        unsaved = false;
+        $('panel').close();
+        load();
+      } catch (_) {
+        alert("Couldn't delete. Please try again.");
+      }
+    }
+
+    function mayClose() {
+      return !unsaved || confirm('Close without saving your changes?');
+    }
+
+    $('viewCalls').addEventListener('click', () => setView('calls'));
+    $('viewAll').addEventListener('click', () => setView('all'));
+    $('draftEnglish').addEventListener('click', () => writeDraft('English'));
+    $('draftBangla').addEventListener('click', () => writeDraft('Bangla'));
+    $('copy').addEventListener('click', copyMessage);
+    $('whatsapp').addEventListener('click', async () => {
+      // Copy first, because copying stops working when another tab is in front.
+      // Only the number is in the address. The counsellor pastes the message.
+      const number = fullNumber(currentPhone);
+      await copyMessage();
+      window.open('https://wa.me/' + number, '_blank', 'noopener');
+    });
+    document.querySelectorAll('[data-days]').forEach(button => {
+      button.addEventListener('click', () => {
+        const days = button.dataset.days;
+        $('nextCall').value = days ? daysFromToday(Number(days)) : '';
+        changed();
+      });
+    });
+    $('search').addEventListener('input', show);
+    $('followFilter').addEventListener('change', show);
+    $('resultFilter').addEventListener('change', show);
+    $('refresh').addEventListener('click', load);
+    $('save').addEventListener('click', save);
+    $('remove').addEventListener('click', remove);
+    $('close').addEventListener('click', () => { if (mayClose()) $('panel').close(); });
+    $('panel').addEventListener('cancel', e => { if (!mayClose()) e.preventDefault(); });
+    for (const id of ['followUp', 'notes', 'nextCall']) {
+      $(id).addEventListener('input', changed);
+    }
+
+    load();
+  </script>
+</body>
+</html>
